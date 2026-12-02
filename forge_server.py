@@ -8,6 +8,7 @@ import pathlib
 import socket
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from typing import Any
@@ -46,13 +47,51 @@ def service_status() -> list[dict[str, Any]]:
         out.append(item)
     return out
 
+# The front door serves the public site only. Never dotfiles (.env, .git),
+# never local/private/runtime/dist folders, and only public file types.
+PRIVATE_DIRS = {"runtime", "local", "private", "dist", "workspace", "node_modules", "__pycache__"}
+PUBLIC_SUFFIXES = {".html", ".css", ".js", ".mjs", ".json", ".md", ".txt", ".svg", ".png",
+                   ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".ico", ".woff", ".woff2", ".cff"}
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def is_public(rel: pathlib.PurePosixPath) -> bool:
+    parts = rel.parts
+    if not parts:
+        return True
+    if any(p.startswith(".") for p in parts) or parts[0] in PRIVATE_DIRS:
+        return False
+    if any(p.endswith((".key", ".pem", ".token", ".env")) for p in parts):
+        return False
+    return rel.suffix.lower() in PUBLIC_SUFFIXES or rel.suffix == ""
+
+
 class Handler(SimpleHTTPRequestHandler):
     def translate_path(self, path: str) -> str:
         original = super().translate_path(path)
         rel = pathlib.Path(original).relative_to(pathlib.Path.cwd())
         return str(ROOT / rel)
 
+    def _refuse(self) -> bool:
+        host = (self.headers.get("Host") or "").strip().lower()
+        hostname = host[1:].split("]")[0] if host.startswith("[") else host.rsplit(":", 1)[0]
+        if self.server.loopback_only and hostname not in LOOPBACK_HOSTS:
+            self.send_error(403, "front door answers loopback addresses only")
+            return True
+        rel = pathlib.PurePosixPath(urllib.parse.unquote(urllib.parse.urlsplit(self.path).path).lstrip("/"))
+        if ".." in rel.parts or not is_public(rel):
+            self.send_error(404)
+            return True
+        return False
+
+    def do_HEAD(self):
+        if self._refuse():
+            return
+        return super().do_HEAD()
+
     def do_GET(self):
+        if self.path not in ("/api/status", "/api/titans") and self._refuse():
+            return
         if self.path == "/api/status":
             payload = {
                 "service": "lokivelli-research-forge",
@@ -86,6 +125,7 @@ def main() -> int:
     ns = ap.parse_args()
     os.chdir(ROOT)
     httpd = ThreadingHTTPServer((ns.host, ns.port), Handler)
+    httpd.loopback_only = ns.host in LOOPBACK_HOSTS
     print(f"Lokivelli Research Forge public front door: http://{ns.host}:{ns.port}", flush=True)
     httpd.serve_forever()
 
