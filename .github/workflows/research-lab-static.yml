@@ -12,6 +12,7 @@ jobs:
         run: |
           python3 scripts/regression_fixtures.py
           python3 scripts/secret_boundary.py
+          python3 scripts/test_public_boundary.py
 
       - name: Launch actual Research Forge front door
         run: |

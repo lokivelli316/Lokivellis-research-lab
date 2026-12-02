@@ -10,3 +10,5 @@ private/
 workspace/logs/
 workspace/pids/
 workspace/exports/private/
+__pycache__/
+*.pyc

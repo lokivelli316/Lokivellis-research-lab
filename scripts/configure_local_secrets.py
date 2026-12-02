@@ -30,7 +30,10 @@ def parse_env(path: pathlib.Path) -> dict[str,str]:
         if k not in ALLOW:
             continue
         v=v.strip()
-        if len(v)>=2 and v[0]==v[-1] and v[0] in "'\"":
+        if len(v)>=2 and v[0]==v[-1]=='"':
+            # undo exactly the escaping this tool writes, so re-runs are stable
+            v=re.sub(r'\\(["\\])', r'\1', v[1:-1])
+        elif len(v)>=2 and v[0]==v[-1]=="'":
             v=v[1:-1]
         if v:
             out[k]=v
@@ -82,8 +85,17 @@ def main() -> int:
     for k in sorted(merged):
         safe=merged[k].replace("\\","\\\\").replace('"','\\"')
         lines.append(f'{k}="{safe}"')
-    TARGET.write_text("\n".join(lines)+"\n",encoding="utf-8")
-    os.chmod(TARGET, stat.S_IRUSR | stat.S_IWUSR)
+    # Owner-only from the first byte, then an atomic swap: there is never a
+    # moment where the keys sit in a file other apps can read.
+    tmp=TARGET.with_name(TARGET.name+".tmp")
+    fd=os.open(tmp, os.O_WRONLY|os.O_CREAT|os.O_TRUNC, stat.S_IRUSR|stat.S_IWUSR)
+    try:
+        os.fchmod(fd, stat.S_IRUSR|stat.S_IWUSR)   # in case tmp already existed
+        with os.fdopen(fd,"w",encoding="utf-8") as f:
+            f.write("\n".join(lines)+"\n"); f.flush(); os.fsync(f.fileno())
+    except BaseException:
+        tmp.unlink(missing_ok=True); raise
+    os.replace(tmp, TARGET)
 
     print(f"LOCAL SECRET CONFIG PASS: {TARGET}")
     print(f"mode={oct(TARGET.stat().st_mode & 0o777)} imported={len(imported)} total={len(merged)}")
